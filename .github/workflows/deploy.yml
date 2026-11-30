@@ -1,0 +1,84 @@
+name: DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  AWS_ACCOUNT_ID: 805068224659
+  ECR_REPOSITORY: devops-web
+  ECR_REGISTRY: 805068224659.dkr.ecr.us-east-1.amazonaws.com
+  ECR_IMAGE: 805068224659.dkr.ecr.us-east-1.amazonaws.com/devops-web
+
+jobs:
+
+  build-test-push:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: |
+          docker build -t devops-web:${{ github.run_number }} .
+
+      - name: Test Docker Image
+        run: |
+          docker rm -f devops-test-container || true
+
+          docker run -d \
+            --name devops-test-container \
+            -p 5001:5000 \
+            devops-web:${{ github.run_number }}
+
+          sleep 5
+
+          curl -f http://localhost:5001
+
+          docker rm -f devops-test-container
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push Docker Image to ECR
+        run: |
+          docker tag devops-web:${{ github.run_number }} \
+            $ECR_IMAGE:${{ github.run_number }}
+
+          docker tag devops-web:${{ github.run_number }} \
+            $ECR_IMAGE:latest
+
+          docker push $ECR_IMAGE:${{ github.run_number }}
+
+          docker push $ECR_IMAGE:latest
+
+      - name: Deploy to EC2 Using SSM
+        run: |
+          REMOTE_SCRIPT="aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} && docker pull ${ECR_IMAGE}:${GITHUB_RUN_NUMBER} && docker rm -f devops-web-container || true; docker run -d --name devops-web-container -p 5000:5000 ${ECR_IMAGE}:${GITHUB_RUN_NUMBER}"
+
+          PARAMETERS=$(jq -n --arg cmd "$REMOTE_SCRIPT" '{commands: [$cmd]}')
+
+          aws ssm send-command \
+            --instance-ids "${{ vars.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "$PARAMETERS" \
+            --comment "Deploy DevOps web application"
+
+      - name: Verify Deployment
+        run: |
+          echo "Deployment command sent to EC2 through SSM"
