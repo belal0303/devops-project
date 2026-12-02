@@ -7,7 +7,7 @@ def home():
     return """
     <html>
         <head>
-            <title>DevOps Application</title>
+            <title>  DevOps Application</title>
         </head>
         <body>
             <h1>     Hello! Welcomemuhamed b belal tokavci DevOps CI/CD!</h1>
