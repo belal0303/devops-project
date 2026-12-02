@@ -27,14 +27,14 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # 1. Build Docker Image
       - name: Build Docker Image
         run: |
           docker build -t devops-web:${{ github.run_number }} .
 
+      # 2. Test Docker Image
       - name: Test Docker Image
         run: |
-          docker rm -f devops-test-container || true
-
           docker run -d \
             --name devops-test-container \
             -p 5001:5000 \
@@ -46,39 +46,57 @@ jobs:
 
           docker rm -f devops-test-container
 
+      # 3. Configure AWS Credentials
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # 4. Login to ECR
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
+      # 5. Push Image to ECR
       - name: Push Docker Image to ECR
         run: |
           docker tag devops-web:${{ github.run_number }} \
             $ECR_IMAGE:${{ github.run_number }}
 
-          docker tag devops-web:${{ github.run_number }} \
-            $ECR_IMAGE:latest
-
           docker push $ECR_IMAGE:${{ github.run_number }}
 
-          docker push $ECR_IMAGE:latest
-
+      # 6. Deploy Application to EC2
       - name: Deploy to EC2 Using SSM
         run: |
-          REMOTE_SCRIPT="aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} && docker pull ${ECR_IMAGE}:${GITHUB_RUN_NUMBER} && docker rm -f devops-web-container || true; docker run -d --name devops-web-container -p 5000:5000 ${ECR_IMAGE}:${GITHUB_RUN_NUMBER}"
+
+          REMOTE_SCRIPT="
+          aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REGISTRY} &&
+          docker pull ${ECR_IMAGE}:${GITHUB_RUN_NUMBER} &&
+          (docker rm -f devops-web-container || true) &&
+          docker run -d \
+            --name devops-web-container \
+            --restart unless-stopped \
+            -p 5000:5000 \
+            ${ECR_IMAGE}:${GITHUB_RUN_NUMBER}
+          "
 
           PARAMETERS=$(jq -n --arg cmd "$REMOTE_SCRIPT" '{commands: [$cmd]}')
 
-          aws ssm send-command \
+          COMMAND_ID=$(aws ssm send-command \
             --instance-ids "${{ vars.EC2_INSTANCE_ID }}" \
             --document-name "AWS-RunShellScript" \
             --parameters "$PARAMETERS" \
-            --comment "Deploy DevOps web application"
+            --comment "Deploy DevOps web application" \
+            --query "Command.CommandId" \
+            --output text)
 
+          echo "SSM Command ID: $COMMAND_ID"
+
+          aws ssm wait command-executed \
+            --command-id "$COMMAND_ID" \
+            --instance-id "${{ vars.EC2_INSTANCE_ID }}"
+
+      # 7. Verify Deployment
       - name: Verify Deployment
         run: |
-          echo "Deployment command sent to EC2 through SSM"
+          echo "Application deployment completed successfully"
